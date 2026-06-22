@@ -1,0 +1,22 @@
+{
+  "name": "agentic-system",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Full-stack AI assistant using Model Context Protocol (MCP) for task management",
+  "workspaces": [
+    "frontend",
+    "backend",
+    "mcp-server",
+    "api"
+  ],
+  "scripts": {
+    "dev": "echo \"Run each service individually - see README.md\"",
+    "install:all": "npm install",
+    "lint": "npm run lint --workspaces --if-present",
+    "build": "npm run build --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
