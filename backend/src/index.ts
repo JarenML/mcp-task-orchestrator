@@ -1,30 +1,39 @@
 import { validateConfig } from './config.js';
-import { LlmClient } from './llm-client.js';
-import { McpClient } from './mcp-client.js';
-import { SessionStore } from './session.js';
-import { ToolCallLogger } from './logger.js';
-import { Orchestrator } from './orchestrator.js';
+import {
+  LlmClient,
+  McpClient,
+  SessionStore,
+  ToolCallLogger,
+  Orchestrator,
+} from './orchestrator/index.js';
 import { createApp } from './app.js';
 
 /**
  * Backend service entry point.
- * Validates configuration, initializes all dependencies, and starts the Express server.
+ *
+ * The backend is a standalone service that:
+ *   - Exposes health/status endpoints
+ *   - Exposes a chat endpoint that delegates to the orchestrator
+ *   - Manages its own lifecycle and dependency wiring
+ *
+ * The orchestrator is one component among several — not the main attraction.
  */
 async function main(): Promise<void> {
+  const startedAt = new Date();
+
   // 1. Validate configuration (exits with error if env vars are missing)
   const config = validateConfig();
-  
-  // 2. Create LLM client
+
+  // 2. Create orchestrator dependencies
   const llmClient = new LlmClient({
     apiKey: config.llmApiKey,
     model: config.llmModel,
     baseUrl: config.llmBaseUrl,
   });
 
-  // 3. Create MCP client
   const mcpClient = new McpClient(config.mcpServerUrl);
 
-  // 4. Attempt to connect MCP client (log warning if it fails, continue without tools)
+  // 3. Attempt to connect MCP client (log warning if it fails, continue without tools)
   try {
     await mcpClient.connect();
     console.log(`Connected to MCP Server at ${config.mcpServerUrl}`);
@@ -34,17 +43,24 @@ async function main(): Promise<void> {
     console.warn('Continuing without tool capabilities. The assistant will operate in text-only mode.');
   }
 
-  // 5. Create session store, tool call logger, and orchestrator
+  // 4. Wire up the orchestrator (one component of the backend)
   const sessionStore = new SessionStore();
   const toolCallLogger = new ToolCallLogger();
   const orchestrator = new Orchestrator(sessionStore, llmClient, mcpClient, toolCallLogger);
 
-  // 6. Create and start Express server
-  const app = createApp(orchestrator);
+  // 5. Create the backend application
+  const app = createApp({
+    orchestrator,
+    mcpClient,
+    startedAt,
+  });
 
+  // 6. Start listening
   app.listen(config.backendPort, () => {
     console.log(`Backend server listening on port ${config.backendPort}`);
-    console.log(`Chat endpoint: POST http://localhost:${config.backendPort}/api/chat`);
+    console.log(`  Health:  GET  http://localhost:${config.backendPort}/api/health`);
+    console.log(`  Status:  GET  http://localhost:${config.backendPort}/api/status`);
+    console.log(`  Chat:    POST http://localhost:${config.backendPort}/api/chat`);
   });
 }
 

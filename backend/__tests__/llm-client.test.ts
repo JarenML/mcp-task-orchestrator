@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { LlmClient, ToolDefinition } from '../src/llm-client.js';
+import { LlmClient, ToolDefinition } from '../src/orchestrator/llm-client.js';
 
 describe('LlmClient', () => {
   let fetchSpy: ReturnType<typeof vi.spyOn>;

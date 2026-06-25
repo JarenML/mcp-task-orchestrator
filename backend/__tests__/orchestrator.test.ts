@@ -1,13 +1,21 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { Orchestrator, ToolCallLogger } from '../src/orchestrator.js';
-import { SessionStore } from '../src/session.js';
-import { LlmClient } from '../src/llm-client.js';
-import { McpClient } from '../src/mcp-client.js';
+import { Orchestrator } from '../src/orchestrator/orchestrator.js';
+import { ToolCallLoggerInterface as ToolCallLogger } from '../src/orchestrator/orchestrator.js';
+import { SessionStore } from '../src/orchestrator/session.js';
+import { LlmClient } from '../src/orchestrator/llm-client.js';
+import { McpClient } from '../src/orchestrator/mcp-client.js';
 
 // Create mock implementations
 function createMockLlmClient() {
   return {
     chat: vi.fn(),
+    chatStream: vi.fn().mockImplementation(
+      async (_messages: unknown[], onToken: (token: string) => void) => {
+        const content = 'mocked response';
+        onToken(content);
+        return { message: { role: 'assistant', content } };
+      }
+    ),
   } as unknown as LlmClient;
 }
 
@@ -57,9 +65,17 @@ describe('Orchestrator', () => {
 
   describe('chat - text response (no tool calls)', () => {
     it('should return text response when LLM responds without tool_calls', async () => {
+      // First call (non-streaming) detects no tool_calls
       (llmClient.chat as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         message: { role: 'assistant', content: 'Hello! How can I help you?' },
       });
+      // Second call (streaming) delivers the actual response
+      (llmClient.chatStream as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        async (_messages: unknown[], onToken: (token: string) => void) => {
+          onToken('Hello! How can I help you?');
+          return { message: { role: 'assistant', content: 'Hello! How can I help you?' } };
+        }
+      );
 
       const result = await orchestrator.chat('Hi there');
 
@@ -71,6 +87,12 @@ describe('Orchestrator', () => {
       (llmClient.chat as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         message: { role: 'assistant', content: 'Hi' },
       });
+      (llmClient.chatStream as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        async (_messages: unknown[], onToken: (token: string) => void) => {
+          onToken('Hi');
+          return { message: { role: 'assistant', content: 'Hi' } };
+        }
+      );
 
       const result = await orchestrator.chat('Hello');
 
@@ -82,6 +104,12 @@ describe('Orchestrator', () => {
       (llmClient.chat as ReturnType<typeof vi.fn>).mockResolvedValue({
         message: { role: 'assistant', content: 'Response' },
       });
+      (llmClient.chatStream as ReturnType<typeof vi.fn>).mockImplementation(
+        async (_messages: unknown[], onToken: (token: string) => void) => {
+          onToken('Response');
+          return { message: { role: 'assistant', content: 'Response' } };
+        }
+      );
 
       const result1 = await orchestrator.chat('First message');
       const result2 = await orchestrator.chat('Second message', result1.sessionId);
@@ -93,6 +121,12 @@ describe('Orchestrator', () => {
       (llmClient.chat as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         message: { role: 'assistant', content: 'Hi' },
       });
+      (llmClient.chatStream as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        async (_messages: unknown[], onToken: (token: string) => void) => {
+          onToken('Hi');
+          return { message: { role: 'assistant', content: 'Hi' } };
+        }
+      );
 
       const result = await orchestrator.chat('Hello world');
       const history = sessionStore.getHistory(result.sessionId);
@@ -104,6 +138,12 @@ describe('Orchestrator', () => {
       (llmClient.chat as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         message: { role: 'assistant', content: 'Hi there!' },
       });
+      (llmClient.chatStream as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        async (_messages: unknown[], onToken: (token: string) => void) => {
+          onToken('Hi there!');
+          return { message: { role: 'assistant', content: 'Hi there!' } };
+        }
+      );
 
       const result = await orchestrator.chat('Hello');
       const history = sessionStore.getHistory(result.sessionId);
@@ -115,6 +155,12 @@ describe('Orchestrator', () => {
       (llmClient.chat as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         message: { role: 'assistant', content: 'OK' },
       });
+      (llmClient.chatStream as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        async (_messages: unknown[], onToken: (token: string) => void) => {
+          onToken('OK');
+          return { message: { role: 'assistant', content: 'OK' } };
+        }
+      );
 
       await orchestrator.chat('Hello');
 
@@ -138,17 +184,23 @@ describe('Orchestrator', () => {
         logger
       );
 
-      (llmClient.chat as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-        message: { role: 'assistant', content: 'I can help with general questions.' },
-      });
+      // When MCP is disconnected, chatStream is used directly (no tool detection needed)
+      (llmClient.chatStream as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        async (_messages: unknown[], onToken: (token: string) => void) => {
+          onToken('I can help with general questions.');
+          return { message: { role: 'assistant', content: 'I can help with general questions.' } };
+        }
+      );
 
       const result = await orch.chat('Create a task');
 
       expect(result.response).toBe('I can help with general questions.');
-      // LLM should be called without tools (undefined)
-      expect(llmClient.chat).toHaveBeenCalledWith(
+      // LLM.chat should NOT be called (no tool detection needed)
+      expect(llmClient.chat).not.toHaveBeenCalled();
+      // chatStream should be called instead
+      expect(llmClient.chatStream).toHaveBeenCalledWith(
         expect.any(Array),
-        undefined
+        expect.any(Function)
       );
     });
   });
@@ -179,10 +231,13 @@ describe('Orchestrator', () => {
         isError: false,
       });
 
-      // Second LLM call returns final text response
-      (llmClient.chat as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-        message: { role: 'assistant', content: 'I created a task "Buy groceries" for you.' },
-      });
+      // Second LLM call (streaming) returns final text response
+      (llmClient.chatStream as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        async (_messages: unknown[], onToken: (token: string) => void) => {
+          onToken('I created a task "Buy groceries" for you.');
+          return { message: { role: 'assistant', content: 'I created a task "Buy groceries" for you.' } };
+        }
+      );
 
       const result = await orchestrator.chat('Create a task called Buy groceries');
 
@@ -210,9 +265,12 @@ describe('Orchestrator', () => {
         isError: false,
       });
 
-      (llmClient.chat as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-        message: { role: 'assistant', content: 'Here are your tasks.' },
-      });
+      (llmClient.chatStream as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        async (_messages: unknown[], onToken: (token: string) => void) => {
+          onToken('Here are your tasks.');
+          return { message: { role: 'assistant', content: 'Here are your tasks.' } };
+        }
+      );
 
       const result = await orchestrator.chat('Show my tasks');
       const history = sessionStore.getHistory(result.sessionId);
@@ -255,9 +313,12 @@ describe('Orchestrator', () => {
           isError: false,
         });
 
-      (llmClient.chat as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-        message: { role: 'assistant', content: 'Created both tasks.' },
-      });
+      (llmClient.chatStream as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        async (_messages: unknown[], onToken: (token: string) => void) => {
+          onToken('Created both tasks.');
+          return { message: { role: 'assistant', content: 'Created both tasks.' } };
+        }
+      );
 
       const result = await orchestrator.chat('Create two tasks');
 
@@ -285,9 +346,12 @@ describe('Orchestrator', () => {
         isError: false,
       });
 
-      (llmClient.chat as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-        message: { role: 'assistant', content: 'Created.' },
-      });
+      (llmClient.chatStream as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        async (_messages: unknown[], onToken: (token: string) => void) => {
+          onToken('Created.');
+          return { message: { role: 'assistant', content: 'Created.' } };
+        }
+      );
 
       await orchestrator.chat('Create a task');
 
@@ -324,10 +388,13 @@ describe('Orchestrator', () => {
         new Error('Tool call "complete_task" timed out after 15000ms')
       );
 
-      // LLM receives the error and generates explanatory response
-      (llmClient.chat as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-        message: { role: 'assistant', content: 'Sorry, the tool timed out. Please try again.' },
-      });
+      // LLM streaming receives the error and generates explanatory response
+      (llmClient.chatStream as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        async (_messages: unknown[], onToken: (token: string) => void) => {
+          onToken('Sorry, the tool timed out. Please try again.');
+          return { message: { role: 'assistant', content: 'Sorry, the tool timed out. Please try again.' } };
+        }
+      );
 
       const result = await orchestrator.chat('Complete task nonexistent');
 
@@ -363,9 +430,12 @@ describe('Orchestrator', () => {
         isError: true,
       });
 
-      (llmClient.chat as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-        message: { role: 'assistant', content: 'That task was not found.' },
-      });
+      (llmClient.chatStream as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        async (_messages: unknown[], onToken: (token: string) => void) => {
+          onToken('That task was not found.');
+          return { message: { role: 'assistant', content: 'That task was not found.' } };
+        }
+      );
 
       const result = await orchestrator.chat('Complete task bad-id');
 
@@ -398,9 +468,12 @@ describe('Orchestrator', () => {
         isError: false,
       });
 
-      (llmClient.chat as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-        message: { role: 'assistant', content: 'Done' },
-      });
+      (llmClient.chatStream as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        async (_messages: unknown[], onToken: (token: string) => void) => {
+          onToken('Done');
+          return { message: { role: 'assistant', content: 'Done' } };
+        }
+      );
 
       const result = await orchestrator.chat('Create a task');
 
@@ -441,6 +514,20 @@ describe('Orchestrator', () => {
           message: { role: 'assistant', content: 'Second response' },
         });
 
+      (llmClient.chatStream as ReturnType<typeof vi.fn>)
+        .mockImplementationOnce(
+          async (_messages: unknown[], onToken: (token: string) => void) => {
+            onToken('First response');
+            return { message: { role: 'assistant', content: 'First response' } };
+          }
+        )
+        .mockImplementationOnce(
+          async (_messages: unknown[], onToken: (token: string) => void) => {
+            onToken('Second response');
+            return { message: { role: 'assistant', content: 'Second response' } };
+          }
+        );
+
       const result1 = await orchestrator.chat('First message');
       await orchestrator.chat('Second message', result1.sessionId);
 
@@ -461,10 +548,24 @@ describe('Orchestrator', () => {
           message: { role: 'assistant', content: 'Second' },
         });
 
+      (llmClient.chatStream as ReturnType<typeof vi.fn>)
+        .mockImplementationOnce(
+          async (_messages: unknown[], onToken: (token: string) => void) => {
+            onToken('First');
+            return { message: { role: 'assistant', content: 'First' } };
+          }
+        )
+        .mockImplementationOnce(
+          async (_messages: unknown[], onToken: (token: string) => void) => {
+            onToken('Second');
+            return { message: { role: 'assistant', content: 'Second' } };
+          }
+        );
+
       const result1 = await orchestrator.chat('Hello');
       await orchestrator.chat('Again', result1.sessionId);
 
-      // The second LLM call should include all previous messages
+      // The second non-streaming LLM call should include all previous messages
       const secondCall = (llmClient.chat as ReturnType<typeof vi.fn>).mock.calls[1];
       const messages = secondCall[0];
       expect(messages).toHaveLength(4); // system, user1, assistant1, user2

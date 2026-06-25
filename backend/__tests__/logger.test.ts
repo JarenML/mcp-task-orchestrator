@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { ToolCallLogger, ToolCallLog } from '../src/logger.js';
+import { ToolCallLogger, ToolCallLog } from '../src/orchestrator/logger.js';
 
 describe('ToolCallLogger', () => {
   let logger: ToolCallLogger;

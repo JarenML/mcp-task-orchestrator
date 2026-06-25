@@ -1,5 +1,5 @@
 /**
- * Tool call logging for the Backend orchestration layer.
+ * Tool call logging for the orchestration layer.
  * Logs every tool call with timestamp, tool name, parameters, result, duration, and errors.
  */
 

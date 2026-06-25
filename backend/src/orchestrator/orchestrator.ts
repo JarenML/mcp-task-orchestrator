@@ -1,12 +1,12 @@
 import { SessionStore, LLMMessage } from './session.js';
-import { LlmClient, ToolDefinition } from './llm-client.js';
+import { LlmClient, ToolDefinition, OnTokenCallback } from './llm-client.js';
 import { McpClient, McpToolDefinition } from './mcp-client.js';
 
 /**
  * Logger interface for tool call logging.
  * Accepts a ToolCallLogger implementation via dependency injection.
  */
-export interface ToolCallLogger {
+export interface ToolCallLoggerInterface {
   logToolCall(entry: {
     timestamp: string;
     toolName: string;
@@ -36,21 +36,21 @@ const DEFAULT_TIMEOUT_MS = 30_000;
  *
  * Flow:
  *   user msg → session → LLM(history + tools) →
- *     text response → return to caller
- *     tool_calls → execute each via MCP → add results to session → LLM(history) → return text
+ *     text response → stream tokens to caller
+ *     tool_calls → execute each via MCP → add results to session → LLM(history) → stream tokens
  */
 export class Orchestrator {
   private readonly sessionStore: SessionStore;
   private readonly llmClient: LlmClient;
   private readonly mcpClient: McpClient;
-  private readonly logger: ToolCallLogger;
+  private readonly logger: ToolCallLoggerInterface;
   private readonly timeoutMs: number;
 
   constructor(
     sessionStore: SessionStore,
     llmClient: LlmClient,
     mcpClient: McpClient,
-    logger: ToolCallLogger,
+    logger: ToolCallLoggerInterface,
     timeoutMs: number = DEFAULT_TIMEOUT_MS
   ) {
     this.sessionStore = sessionStore;
@@ -61,20 +61,33 @@ export class Orchestrator {
   }
 
   /**
-   * Process a user chat message through the full orchestration flow.
-   *
-   * 1. Get or create session
-   * 2. Add user message to session
-   * 3. Get tools from MCP client (empty if not connected)
-   * 4. Convert MCP tools to LLM format
-   * 5. Call LLM with session history + tools
-   * 6. If tool_calls: execute each, log, add results, call LLM again
-   * 7. Return final assistant text and sessionId
-   *
-   * Applies a 30s overall timeout. If exceeded, cancels and returns timeout error.
+   * Process a user chat message (non-streaming, kept for backwards compatibility).
    */
   async chat(message: string, sessionId?: string): Promise<ChatResult> {
-    // Wrap the entire flow in a timeout
+    let fullResponse = '';
+    const result = await this.chatStream(message, sessionId, (token) => {
+      fullResponse += token;
+    });
+    return { response: fullResponse, sessionId: result.sessionId };
+  }
+
+  /**
+   * Process a user chat message with streaming support.
+   *
+   * Flow:
+   * 1. Get or create session, add user message
+   * 2. Call LLM (non-streaming) with tools to detect tool_calls
+   * 3. If tool_calls: execute via MCP, then stream final LLM response
+   * 4. If no tool_calls: stream the LLM response directly
+   *
+   * The onToken callback is invoked for each text chunk from the LLM.
+   * Returns sessionId when complete.
+   */
+  async chatStream(
+    message: string,
+    sessionId: string | undefined,
+    onToken: OnTokenCallback
+  ): Promise<{ sessionId: string }> {
     return this.withTimeout(async (signal) => {
       // 1. Get or create session
       const session = this.sessionStore.getOrCreate(sessionId);
@@ -86,12 +99,20 @@ export class Orchestrator {
       // 3. Get tools from MCP client (empty array if not connected)
       const tools = this.getAvailableTools();
 
-      // 4. Get session history and call LLM (pass a copy to avoid mutation issues)
+      // 4. Get session history
       const history = [...this.sessionStore.getHistory(session.id)];
 
       this.checkAborted(signal);
 
-      const llmResponse = await this.llmClient.chat(history, tools.length > 0 ? tools : undefined);
+      // If no tools available, stream directly (no need for tool_call detection)
+      if (tools.length === 0) {
+        const streamResponse = await this.llmClient.chatStream(history, onToken);
+        this.sessionStore.addMessage(session.id, streamResponse.message);
+        return { sessionId: session.id };
+      }
+
+      // Tools available — first call must be non-streaming to detect tool_calls
+      const llmResponse = await this.llmClient.chat(history, tools);
 
       this.checkAborted(signal);
 
@@ -161,26 +182,22 @@ export class Orchestrator {
 
         this.checkAborted(signal);
 
-        // Call LLM again with updated history for final response
+        // Stream final LLM response after tool execution
         const updatedHistory = [...this.sessionStore.getHistory(session.id)];
-        const finalResponse = await this.llmClient.chat(updatedHistory);
+        const finalResponse = await this.llmClient.chatStream(updatedHistory, onToken);
 
         // Add final assistant response to session
         this.sessionStore.addMessage(session.id, finalResponse.message);
 
-        return {
-          response: finalResponse.message.content,
-          sessionId: session.id,
-        };
+        return { sessionId: session.id };
       }
 
-      // No tool_calls — text response passthrough
-      this.sessionStore.addMessage(session.id, llmResponse.message);
+      // Tools available but LLM chose not to use them.
+      // Re-call with streaming for better UX (the non-streaming response is discarded).
+      const streamResponse = await this.llmClient.chatStream(history, onToken);
+      this.sessionStore.addMessage(session.id, streamResponse.message);
 
-      return {
-        response: llmResponse.message.content,
-        sessionId: session.id,
-      };
+      return { sessionId: session.id };
     });
   }
 

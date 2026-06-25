@@ -26,7 +26,9 @@ function parseSSEEvents(chunk: string): ParsedSSEEvent[] {
       if (line.startsWith('event:')) {
         type = line.slice('event:'.length).trim();
       } else if (line.startsWith('data:')) {
-        dataLines.push(line.slice('data:'.length).trimStart());
+        // SSE spec: strip exactly one leading space after "data:" if present
+        const value = line.slice('data:'.length);
+        dataLines.push(value.startsWith(' ') ? value.slice(1) : value);
       }
     }
 

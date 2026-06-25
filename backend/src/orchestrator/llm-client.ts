@@ -26,8 +26,14 @@ export interface LlmResponse {
 }
 
 /**
+ * Callback invoked for each token received during streaming.
+ */
+export type OnTokenCallback = (token: string) => void;
+
+/**
  * LLM client that communicates with xAI/Grok using the OpenAI-compatible API.
  * Uses native fetch() with AbortController for timeout handling.
+ * Supports both non-streaming (for tool calls) and streaming (for final responses).
  */
 export class LlmClient {
   private readonly apiKey: string;
@@ -43,8 +49,9 @@ export class LlmClient {
   }
 
   /**
-   * Send messages and optional tool definitions to the LLM.
+   * Send messages and optional tool definitions to the LLM (non-streaming).
    * Returns the parsed assistant response (text or tool_calls).
+   * Use this when you need tool_calls detection (first LLM call in the flow).
    */
   async chat(messages: LLMMessage[], tools?: ToolDefinition[]): Promise<LlmResponse> {
     const url = `${this.baseUrl}/chat/completions`;
@@ -105,6 +112,105 @@ export class LlmClient {
     }
 
     return this.parseResponse(data);
+  }
+
+  /**
+   * Send messages to the LLM with streaming enabled.
+   * Calls onToken for each text chunk received, then returns the full LlmResponse.
+   * Does NOT support tools — use non-streaming chat() for tool detection.
+   */
+  async chatStream(messages: LLMMessage[], onToken: OnTokenCallback): Promise<LlmResponse> {
+    const url = `${this.baseUrl}/chat/completions`;
+
+    const body: Record<string, unknown> = {
+      model: this.model,
+      messages,
+      stream: true,
+    };
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
+
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.apiKey}`,
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+    } catch (error: unknown) {
+      clearTimeout(timeout);
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new Error('LLM streaming request timed out');
+      }
+      throw new Error(`LLM streaming request failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    if (!response.ok) {
+      const errorBody = await response.text().catch(() => 'unknown');
+      throw new Error(
+        `LLM API returned HTTP ${response.status}: ${errorBody}`
+      );
+    }
+
+    if (!response.body) {
+      throw new Error('LLM streaming response has no body');
+    }
+
+    // Read the SSE stream from the LLM
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let fullContent = '';
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+
+        // Process complete SSE lines
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || ''; // Keep incomplete line in buffer
+
+        for (const line of lines) {
+          if (line.startsWith('data: ')) {
+            const data = line.slice(6);
+
+            // [DONE] signals end of stream
+            if (data === '[DONE]') continue;
+
+            try {
+              const parsed = JSON.parse(data);
+              const delta = parsed.choices?.[0]?.delta;
+
+              if (delta?.content) {
+                fullContent += delta.content;
+                onToken(delta.content);
+              }
+            } catch {
+              // Skip malformed JSON lines
+            }
+          }
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    return {
+      message: {
+        role: 'assistant',
+        content: fullContent,
+      },
+    };
   }
 
   /**

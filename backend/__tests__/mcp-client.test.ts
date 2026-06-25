@@ -22,7 +22,7 @@ vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', () => ({
 }));
 
 // Import after mocks are set up
-import { McpClient } from '../src/mcp-client.js';
+import { McpClient } from '../src/orchestrator/mcp-client.js';
 
 describe('McpClient', () => {
   let mcpClient: McpClient;

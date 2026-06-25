@@ -1,11 +1,27 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createApp } from '../src/app.js';
-import { Orchestrator } from '../src/orchestrator.js';
+import { Orchestrator, McpClient } from '../src/orchestrator/index.js';
 import http from 'node:http';
+
+function createMockMcpClient() {
+  return {
+    isConnected: vi.fn().mockReturnValue(true),
+    getTools: vi.fn().mockReturnValue([]),
+    callTool: vi.fn(),
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+  } as unknown as McpClient;
+}
 
 function createMockOrchestrator(overrides: Partial<Orchestrator> = {}) {
   return {
     chat: vi.fn().mockResolvedValue({ response: 'Hello!', sessionId: 'session-123' }),
+    chatStream: vi.fn().mockImplementation(
+      async (_message: string, _sessionId: string | undefined, onToken: (token: string) => void) => {
+        onToken('Hello!');
+        return { sessionId: 'session-123' };
+      }
+    ),
     ...overrides,
   } as unknown as Orchestrator;
 }
@@ -38,7 +54,11 @@ describe('Express App - POST /api/chat', () => {
 
   beforeEach(() => {
     mockOrchestrator = createMockOrchestrator();
-    const app = createApp(mockOrchestrator);
+    const app = createApp({
+      orchestrator: mockOrchestrator,
+      mcpClient: createMockMcpClient(),
+      startedAt: new Date(),
+    });
     server = app.listen(0); // random port
   });
 
@@ -83,20 +103,24 @@ describe('Express App - POST /api/chat', () => {
 
   it('passes message and sessionId to orchestrator', async () => {
     await postChat(server, { message: 'Hi there', sessionId: 'existing-session' });
-    expect((mockOrchestrator.chat as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith('Hi there', 'existing-session');
+    expect((mockOrchestrator.chatStream as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith('Hi there', 'existing-session', expect.any(Function));
   });
 
   it('passes message without sessionId when not provided', async () => {
     await postChat(server, { message: 'New chat' });
-    expect((mockOrchestrator.chat as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith('New chat', undefined);
+    expect((mockOrchestrator.chatStream as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith('New chat', undefined, expect.any(Function));
   });
 
   it('streams error event when orchestrator throws', async () => {
     const errorOrchestrator = createMockOrchestrator({
-      chat: vi.fn().mockRejectedValue(new Error('Request timed out after 30 seconds')),
+      chatStream: vi.fn().mockRejectedValue(new Error('Request timed out after 30 seconds')),
     } as unknown as Partial<Orchestrator>);
     server.close();
-    const app = createApp(errorOrchestrator);
+    const app = createApp({
+      orchestrator: errorOrchestrator,
+      mcpClient: createMockMcpClient(),
+      startedAt: new Date(),
+    });
     server = app.listen(0);
 
     const result = await postChat(server, { message: 'Hello' });

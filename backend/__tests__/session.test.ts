@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { SessionStore, LLMMessage } from '../src/session.js';
+import { SessionStore, LLMMessage } from '../src/orchestrator/session.js';
 
 describe('SessionStore', () => {
   let store: SessionStore;
