@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createApp } from '../src/app.js';
 import { Orchestrator, McpClient } from '../src/orchestrator/index.js';
+import { TaskApiClient } from '../src/task-api-client.js';
+import { initializeNotesDatabase, closeNotesDatabase } from '../src/notes-database.js';
 import http from 'node:http';
 
 function createMockMcpClient() {
@@ -11,6 +13,13 @@ function createMockMcpClient() {
     connect: vi.fn(),
     disconnect: vi.fn(),
   } as unknown as McpClient;
+}
+
+function createMockTaskApiClient() {
+  return new TaskApiClient({
+    baseUrl: 'http://localhost:3099',
+    timeoutMs: 5000,
+  });
 }
 
 function createMockOrchestrator(overrides: Partial<Orchestrator> = {}) {
@@ -53,17 +62,22 @@ describe('Express App - POST /api/chat', () => {
   let mockOrchestrator: Orchestrator;
 
   beforeEach(() => {
+    // Initialize in-memory notes database for tests
+    initializeNotesDatabase(':memory:');
+
     mockOrchestrator = createMockOrchestrator();
     const app = createApp({
       orchestrator: mockOrchestrator,
       mcpClient: createMockMcpClient(),
       startedAt: new Date(),
+      taskApiClient: createMockTaskApiClient(),
     });
     server = app.listen(0); // random port
   });
 
   afterEach(() => {
     server.close();
+    closeNotesDatabase();
   });
 
   it('rejects missing message with 400', async () => {
@@ -120,6 +134,7 @@ describe('Express App - POST /api/chat', () => {
       orchestrator: errorOrchestrator,
       mcpClient: createMockMcpClient(),
       startedAt: new Date(),
+      taskApiClient: createMockTaskApiClient(),
     });
     server = app.listen(0);
 

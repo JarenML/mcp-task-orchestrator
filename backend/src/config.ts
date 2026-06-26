@@ -11,6 +11,9 @@ export interface Config {
   llmBaseUrl: string;
   mcpServerUrl: string;
   backendPort: number;
+  notesDbPath: string;
+  taskApiUrl: string;
+  taskApiTimeoutMs: number;
 }
 
 /**
@@ -62,11 +65,24 @@ export function validateConfig(): Config {
     process.exit(1);
   }
 
+  const notesDbPath = requireEnv('NOTES_DB_PATH');
+  const taskApiUrl = process.env.TASK_API_URL?.trim() || 'http://localhost:3002';
+  const taskApiTimeoutMsStr = process.env.TASK_API_TIMEOUT_MS?.trim() || '5000';
+
+  const taskApiTimeoutMs = Number(taskApiTimeoutMsStr);
+  if (isNaN(taskApiTimeoutMs) || !Number.isInteger(taskApiTimeoutMs) || taskApiTimeoutMs <= 0) {
+    console.error(`Error: Environment variable TASK_API_TIMEOUT_MS must be a valid positive integer, got: "${taskApiTimeoutMsStr}"`);
+    process.exit(1);
+  }
+
   return {
     llmApiKey,
     llmModel,
     llmBaseUrl,
     mcpServerUrl,
     backendPort,
+    notesDbPath,
+    taskApiUrl,
+    taskApiTimeoutMs,
   };
 }
